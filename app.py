@@ -9,9 +9,15 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from download_dataset import download_dataset
 from earthquake_analysis import (API_DOCS, CATALOG_URL, METHODS, build_pdf,
                                  cluster_profile_frame, figure_png, load_events,
                                  make_figures, run_analysis)
+
+ROOT = Path(__file__).resolve().parent
+SAVED_CSV = ROOT / "data" / "usgs_earthquakes_2024_m5plus.csv"
+SAVED_META = ROOT / "data" / "usgs_earthquakes_2024_m5plus_metadata.json"
+DEFAULT_SAMPLE = (date(2024, 1, 1), date(2025, 1, 1), 5.0)
 
 st.set_page_config(page_title="Seismic Patterns | DS-A34", page_icon="🌍", layout="wide",
                    initial_sidebar_state="expanded")
@@ -47,20 +53,39 @@ with st.sidebar.expander("Dataset & model settings", expanded=True):
     min_mag = st.number_input("Minimum magnitude", min_value=-2.0, max_value=9.0, value=5.0, step=.5)
     k = st.slider("Clusters (k)", 2, 8, 4)
     sample_n = st.slider("Silhouette sample", 100, 3000, 1500, 100)
-    refresh = st.button("↻ Load / refresh dataset", use_container_width=True, type="primary")
+    refresh = st.button("↻ Sync default sample from USGS", use_container_width=True, type="primary")
 
 if "raw_events" not in st.session_state or refresh or uploaded is not None:
     try:
         with st.spinner("Loading catalog events and preparing the analysis…"):
-            end_inclusive = pd.Timestamp(end) - pd.Timedelta(seconds=1)
-            params = {"format":"geojson", "starttime":start.isoformat(), "endtime":end_inclusive.strftime("%Y-%m-%dT%H:%M:%S"),
-                      "minmagnitude":float(min_mag), "eventtype":"earthquake", "orderby":"time"}
-            raw, source = load_events(params=params, uploaded=uploaded)
+            local_default = (uploaded is None and not refresh and
+                             (start, end, float(min_mag)) == DEFAULT_SAMPLE and SAVED_CSV.exists())
+            retrieved_utc = None
+            if uploaded is not None:
+                raw, source = load_events(uploaded=uploaded)
+            elif local_default:
+                raw, _ = load_events(uploaded=SAVED_CSV)
+                local_metadata = json.loads(SAVED_META.read_text(encoding="utf-8")) if SAVED_META.exists() else {}
+                source = local_metadata.get("query_url", "Saved USGS CSV snapshot")
+                retrieved_utc = local_metadata.get("retrieved_utc")
+            else:
+                end_inclusive = pd.Timestamp(end) - pd.Timedelta(seconds=1)
+                params = {"format":"geojson", "starttime":start.isoformat(), "endtime":end_inclusive.strftime("%Y-%m-%dT%H:%M:%S"),
+                          "minmagnitude":float(min_mag), "eventtype":"earthquake", "orderby":"time"}
+                if (start, end, float(min_mag)) == DEFAULT_SAMPLE:
+                    local_metadata = download_dataset(params=params)
+                    raw, _ = load_events(uploaded=SAVED_CSV)
+                    source = local_metadata["query_url"]
+                    retrieved_utc = local_metadata["retrieved_utc"]
+                else:
+                    raw, source = load_events(params=params)
+                    retrieved_utc = pd.Timestamp.now(tz="UTC").isoformat()
             df, summary = run_analysis(raw, k=k, silhouette_sample=sample_n)
             summary["query_url"] = source
             summary["sample_description"] = (f"Uploaded event CSV ({len(raw):,} rows)" if uploaded is not None
                                              else f"Global USGS earthquakes · {start} to {end} · magnitude ≥ {min_mag:g}")
-            st.session_state.update(raw_events=raw, source=source, query_params=(start,end,min_mag), analysis_params=(k, sample_n, start, end, min_mag))
+            st.session_state.update(raw_events=raw, source=source, retrieved_utc=retrieved_utc,
+                                    query_params=(start,end,min_mag), analysis_params=(k, sample_n, start, end, min_mag))
             st.session_state.analysis_df, st.session_state.summary = df, summary
     except Exception as exc:
         st.error(f"Could not prepare the dataset: {exc}")
@@ -70,11 +95,20 @@ elif st.session_state.get("analysis_params") != (k, sample_n, start, end, min_ma
     try:
         with st.spinner("Recomputing clusters with the selected settings…"):
             if st.session_state.get("query_params") != (start,end,min_mag) and uploaded is None:
-                end_inclusive = pd.Timestamp(end) - pd.Timedelta(seconds=1)
-                params = {"format":"geojson", "starttime":start.isoformat(), "endtime":end_inclusive.strftime("%Y-%m-%dT%H:%M:%S"),
-                          "minmagnitude":float(min_mag), "eventtype":"earthquake", "orderby":"time"}
-                raw, source = load_events(params=params)
+                local_default = ((start, end, float(min_mag)) == DEFAULT_SAMPLE and SAVED_CSV.exists())
+                if local_default:
+                    raw, _ = load_events(uploaded=SAVED_CSV)
+                    local_metadata = json.loads(SAVED_META.read_text(encoding="utf-8")) if SAVED_META.exists() else {}
+                    source = local_metadata.get("query_url", "Saved USGS CSV snapshot")
+                    retrieved = local_metadata.get("retrieved_utc")
+                else:
+                    end_inclusive = pd.Timestamp(end) - pd.Timedelta(seconds=1)
+                    params = {"format":"geojson", "starttime":start.isoformat(), "endtime":end_inclusive.strftime("%Y-%m-%dT%H:%M:%S"),
+                              "minmagnitude":float(min_mag), "eventtype":"earthquake", "orderby":"time"}
+                    raw, source = load_events(params=params)
+                    retrieved = pd.Timestamp.now(tz="UTC").isoformat()
                 st.session_state.raw_events, st.session_state.source = raw, source
+                st.session_state.retrieved_utc = retrieved
                 st.session_state.query_params = (start,end,min_mag)
             df, summary = run_analysis(st.session_state.raw_events, k=k, silhouette_sample=sample_n)
             summary["query_url"] = st.session_state.source
@@ -88,32 +122,78 @@ elif st.session_state.get("analysis_params") != (k, sample_n, start, end, min_ma
 df, summary = st.session_state.analysis_df, st.session_state.summary
 if page == "Overview":
     st.markdown("<div class='hero'><div class='eyebrow'>USGS ComCat · Exploratory data mining</div><h1>Global earthquake patterns</h1><div class='muted'>A transparent comparison of K-Means and Ward hierarchical clustering across location, magnitude and depth.</div></div>", unsafe_allow_html=True)
-    cards = st.columns(5)
-    cards[0].metric("Events analyzed", f"{len(df):,}")
-    cards[1].metric("Cluster count", str(summary["cluster_count"]))
-    cards[2].metric("Mean magnitude", f"{df.magnitude.mean():.2f}")
-    cards[3].metric("Median depth", f"{df.depth_km.median():.1f} km")
-    cards[4].metric("Missing rows removed", f"{summary['audit']['rows_missing_required_values']:,}")
-    st.caption(f"Source: {summary['query_url']}  ·  {summary['generated_utc'][:10]} UTC  ·  Fixed seed 42")
-    left,right=st.columns([1.25,1])
+    audit=summary["audit"]
+    excluded=max(0, int(audit["rows_received"])-int(audit["rows_used"]))
+    cards=st.columns(4)
+    cards[0].metric("Events fetched",f"{audit['rows_received']:,}")
+    cards[1].metric("Events analyzed",f"{len(df):,}")
+    cards[2].metric("Excluded in cleaning",f"{excluded:,}")
+    cards[3].metric("Mean magnitude",f"{df.magnitude.mean():.2f}")
+    cards=st.columns(4)
+    cards[0].metric("Median depth",f"{df.depth_km.median():.1f} km")
+    cards[1].metric("Largest magnitude",f"{df.magnitude.max():.2f}")
+    cards[2].metric("K-Means silhouette",f"{summary['silhouette_scores']['kmeans_cluster']:.3f}")
+    cards[3].metric("Ward silhouette",f"{summary['silhouette_scores']['hierarchical_cluster']:.3f}")
+    sync=st.session_state.get("retrieved_utc") or summary["generated_utc"]
+    origin="Uploaded CSV" if str(summary["query_url"]).startswith("User-uploaded") else "USGS ComCat"
+    st.caption(f"Source: {origin}  ·  Data synced: {sync}  ·  Analysis seed: 42  ·  k={summary['cluster_count']}")
+    st.subheader("Project charts · synchronized to the selected sample")
+    chart_method=st.selectbox("Cluster labels",list(METHODS),key="overview_map")
+    cluster_col=METHODS[chart_method]
+    chart_df=df.copy()
+    chart_df[cluster_col]=chart_df[cluster_col].astype(str)
+    left,right=st.columns([1.2,1])
     with left:
-        st.subheader("Where events fall")
-        method = st.selectbox("Map coloring", list(METHODS), key="overview_map")
-        col = METHODS[method]
-        fig=px.scatter_geo(df,lat="latitude",lon="longitude",color=col,
+        st.markdown("#### Global event map")
+        fig=px.scatter_geo(chart_df,lat="latitude",lon="longitude",color=cluster_col,
                            hover_data={"place":True,"magnitude":":.1f","depth_km":":.1f","latitude":False,"longitude":False},
-                           color_continuous_scale="Tealgrn", projection="natural earth", opacity=.72)
+                           color_discrete_sequence=px.colors.qualitative.Safe, projection="natural earth", opacity=.76)
         fig.update_layout(height=480, margin=dict(l=0,r=0,t=8,b=0), geo=dict(showland=True,landcolor="#eef2ef",showocean=True,oceancolor="#f4f8fa",showcoastlines=True,coastlinecolor="#cbd7dd"), paper_bgcolor="rgba(0,0,0,0)")
         st.plotly_chart(fig,use_container_width=True)
     with right:
-        st.subheader("Magnitude distribution")
-        fig=px.histogram(df,x="magnitude",nbins=24,color_discrete_sequence=["#16a394"])
+        st.markdown("#### Magnitude distribution")
+        fig=px.histogram(chart_df,x="magnitude",color=cluster_col,nbins=24,barmode="overlay",opacity=.72,
+                         color_discrete_sequence=px.colors.qualitative.Safe)
         fig.update_layout(height=330,margin=dict(l=4,r=4,t=12,b=4),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="white",xaxis_title="Magnitude",yaxis_title="Events")
         st.plotly_chart(fig,use_container_width=True)
-        st.subheader("Silhouette comparison")
-        scores=pd.DataFrame({"Method":list(METHODS),"Silhouette":[summary["silhouette_scores"][c] for c in METHODS.values()]})
-        fig=px.bar(scores,x="Method",y="Silhouette",color="Method",color_discrete_sequence=["#169e91","#5585a1"],text_auto=".3f")
-        fig.update_layout(showlegend=False,height=210,margin=dict(l=0,r=0,t=5,b=0),paper_bgcolor="rgba(0,0,0,0)")
+        st.markdown("#### Depth distribution")
+        fig=px.violin(chart_df,x=cluster_col,y="depth_km",color=cluster_col,box=True,points=False,
+                      color_discrete_sequence=px.colors.qualitative.Safe)
+        fig.update_layout(showlegend=False,height=330,margin=dict(l=4,r=4,t=8,b=4),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="white",xaxis_title="Assigned cluster",yaxis_title="Depth (km)")
+        st.plotly_chart(fig,use_container_width=True)
+    left,right=st.columns(2)
+    with left:
+        st.markdown("#### Magnitude vs depth by cluster")
+        fig=px.scatter(chart_df,x="magnitude",y="depth_km",color=cluster_col,hover_data=["place","time"],
+                       color_discrete_sequence=px.colors.qualitative.Safe,opacity=.68)
+        fig.update_layout(height=390,margin=dict(l=4,r=4,t=8,b=4),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="white")
+        st.plotly_chart(fig,use_container_width=True)
+    with right:
+        st.markdown("#### Event counts over time")
+        dated=df.assign(month=pd.to_datetime(df.time,utc=True,errors="coerce").dt.to_period("M").astype("string"))
+        monthly=dated.dropna(subset=["month"]).groupby("month",as_index=False).size().rename(columns={"size":"events"})
+        if monthly.empty:
+            st.info("Upload event times to view the monthly event-count chart.")
+        else:
+            fig=px.line(monthly,x="month",y="events",markers=True,color_discrete_sequence=["#15998d"])
+            fig.update_layout(height=390,margin=dict(l=4,r=4,t=8,b=4),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="white",xaxis_title="Month (UTC)",yaxis_title="Catalog events")
+            st.plotly_chart(fig,use_container_width=True)
+    score_df=pd.DataFrame({"Method":list(METHODS),"Silhouette":[summary["silhouette_scores"][c] for c in METHODS.values()]})
+    sizes=pd.concat([df[col].value_counts().rename_axis("cluster").reset_index(name="events").assign(method=method)
+                     for method,col in METHODS.items()],ignore_index=True)
+    left,right=st.columns(2)
+    with left:
+        st.markdown("#### Cluster-size comparison")
+        sizes["cluster"]=sizes["cluster"].astype(str)
+        fig=px.bar(sizes,x="cluster",y="events",color="method",barmode="group",text_auto=True,
+                   color_discrete_sequence=["#169e91","#5585a1"])
+        fig.update_layout(height=360,margin=dict(l=4,r=4,t=8,b=4),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="white",xaxis_title="Cluster ID (method-specific)")
+        st.plotly_chart(fig,use_container_width=True)
+    with right:
+        st.markdown("#### Silhouette · internal separation metric")
+        fig=px.bar(score_df,x="Method",y="Silhouette",color="Method",text_auto=".3f",
+                   color_discrete_sequence=["#169e91","#5585a1"])
+        fig.update_layout(showlegend=False,height=360,margin=dict(l=4,r=4,t=8,b=4),paper_bgcolor="rgba(0,0,0,0)",plot_bgcolor="white")
         st.plotly_chart(fig,use_container_width=True)
     st.warning("Descriptive grouping only. Clusters are not tectonic classes, hazard estimates, or forecasts.")
 

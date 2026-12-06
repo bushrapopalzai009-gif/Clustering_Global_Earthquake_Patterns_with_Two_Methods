@@ -31,7 +31,9 @@ python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The sidebar lets you adjust the time window, magnitude threshold, cluster count, and silhouette sample, or upload a CSV with `latitude`, `longitude`, `depth_km`, and `magnitude` columns. The dashboard has Overview, Explore events, Compare clusters, and Methodology & viva pages. It provides filtered and full CSV, JSON summary, a formatted approximately 25-page PDF report, and notebook downloads. Internet access is required for a USGS query; a local CSV can be uploaded when offline.
+The downloaded source snapshot is in `data/usgs_earthquakes_2024_m5plus.csv`, alongside the original GeoJSON and query/retrieval metadata. The app opens from this local sample; choose **Sync default sample from USGS** to refresh and replace the snapshot. The sidebar lets you adjust the time window, magnitude threshold, cluster count, and silhouette sample, or upload a CSV with `latitude`, `longitude`, `depth_km`, and `magnitude` columns. The Overview presents eight sample-synchronized KPIs and seven project charts. It also provides filtered/full CSV, JSON summary, PNG chart bundle, a formatted approximately 25-page PDF report, and notebook downloads. Internet access is required to sync USGS or run a different date/magnitude query.
+
+To download the default snapshot again from the command line, run `python download_dataset.py`.
 
 ## Python and notebook
 
@@ -47,6 +49,7 @@ The notebook is an explanatory, section-by-section workflow. `earthquake_analysi
 - `app.py` — interactive dashboard and export controls
 - `earthquake_project.py` — command-line runner
 - `earthquake_analysis.py` — shared analysis and report generator
+- `download_dataset.py` — downloader for a local CSV, original GeoJSON, and retrieval metadata
 - `earthquake_clustering.ipynb` — detailed, executable Jupyter notebook with Markdown explanations
 - `project_outputs/` — generated CSV snapshot, metrics, charts, and report after a run
 - This README — setup, methodology, source, and interpretation guide

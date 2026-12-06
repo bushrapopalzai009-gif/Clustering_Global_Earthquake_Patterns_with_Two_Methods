@@ -1,0 +1,19 @@
+{
+  "source": "USGS ComCat FDSN Event Web Service",
+  "catalog_search": "https://earthquake.usgs.gov/earthquakes/search/",
+  "api_documentation": "https://earthquake.usgs.gov/fdsnws/event/1/",
+  "query_url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&starttime=2024-01-01&endtime=2024-12-31T23%3A59%3A59&minmagnitude=5.0&eventtype=earthquake&orderby=time",
+  "parameters": {
+    "format": "geojson",
+    "starttime": "2024-01-01",
+    "endtime": "2024-12-31T23:59:59",
+    "minmagnitude": 5.0,
+    "eventtype": "earthquake",
+    "orderby": "time"
+  },
+  "retrieved_utc": "2026-12-06T17:51:41.541628+00:00",
+  "records_returned": 1507,
+  "csv_file": "usgs_earthquakes_2024_m5plus.csv",
+  "original_geojson_file": "usgs_earthquakes_2024_m5plus.geojson",
+  "note": "Catalog snapshot; USGS records may be revised. This sample is descriptive and is not a forecast."
+}
