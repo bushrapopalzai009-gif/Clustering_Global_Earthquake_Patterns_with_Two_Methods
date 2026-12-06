@@ -1,0 +1,2 @@
+# Clustering_Global_Earthquake_Patterns_with_Two_Methods
+Clustering_Global_Earthquake_Patterns_with_Two_Methods
